@@ -1688,47 +1688,72 @@ QString AppearanceManager::getWallpaperUri(const QString &index, const QString &
     if (!ok)
         return QString();
 
+    if (!monitorName.isEmpty()) {
+        const QString monitorWallpaper = PhaseWallPaper::getWallpaperUri(QString(), monitorName);
+        if (!monitorWallpaper.isEmpty()) {
+            return monitorWallpaper;
+        }
+
+        const QString firstWorkspaceWallpaper = PhaseWallPaper::getWallpaperUri(QStringLiteral("1"), monitorName);
+        if (!firstWorkspaceWallpaper.isEmpty()) {
+            const bool custom = PhaseWallPaper::isCustomWallpaper(QStringLiteral("1"), monitorName);
+            if (auto value = PhaseWallPaper::setWallpaperUri(QString(), monitorName, firstWorkspaceWallpaper, custom); value.has_value()) {
+                m_wallpaperConfig = value.value();
+            }
+            return firstWorkspaceWallpaper;
+        }
+    }
+
     QString wallpaper = PhaseWallPaper::getWallpaperUri(index, monitorName);
-    if (wallpaper.isEmpty()) {
-        // If there is no per-monitor wallpaper record yet (e.g. a new external monitor
-        // is connected in extend mode), prefer using the primary monitor's wallpaper
-        // to keep wallpapers consistent across screens by default.
-        const QString primaryMonitor = m_dbusProxy ? m_dbusProxy->primary() : QString();
-        if (!primaryMonitor.isEmpty() && monitorName != primaryMonitor) {
-            const QString primaryWallpaper = PhaseWallPaper::getWallpaperUri(index, primaryMonitor);
-            if (!primaryWallpaper.isEmpty()) {
-                wallpaper = primaryWallpaper;
-                if (auto value = PhaseWallPaper::setWallpaperUri(index, monitorName, wallpaper); value.has_value()) {
-                    m_wallpaperConfig = value.value();
-                }
-                return wallpaper;
+    if (!wallpaper.isEmpty()) {
+        if (!monitorName.isEmpty()) {
+            const bool custom = PhaseWallPaper::isCustomWallpaper(index, monitorName);
+            if (auto value = PhaseWallPaper::setWallpaperUri(QString(), monitorName, wallpaper, custom); value.has_value()) {
+                m_wallpaperConfig = value.value();
             }
         }
+        return wallpaper;
+    }
 
-        // Fallback: if still empty, randomly assign one.
-        QVector<Background> backgroudlist = m_backgrounds->listBackground();
-        QVariant wallpaperVar = m_settingDconfig.value(DCKEYALLWALLPAPER);
-        QString value = QJsonDocument::fromVariant(wallpaperVar).toJson();
-        QStringList bglist;
-        for (auto &&bg : backgroudlist) {
-            const QString &id = bg.getId();
-            if (!value.contains(id)) {
-                bglist.append(id);
+    // If there is no per-monitor wallpaper record yet (e.g. a new external monitor
+    // is connected in extend mode), prefer using the primary monitor's wallpaper
+    // to keep wallpapers consistent across screens by default.
+    const QString primaryMonitor = m_dbusProxy ? m_dbusProxy->primary() : QString();
+    if (!primaryMonitor.isEmpty() && monitorName != primaryMonitor) {
+        const QString primaryWallpaper = getWallpaperUri(index, primaryMonitor);
+        if (!primaryWallpaper.isEmpty()) {
+            wallpaper = primaryWallpaper;
+            const bool custom = PhaseWallPaper::isCustomWallpaper(index, primaryMonitor);
+            if (auto value = PhaseWallPaper::setWallpaperUri(index, monitorName, wallpaper, custom); value.has_value()) {
+                m_wallpaperConfig = value.value();
             }
+            return wallpaper;
         }
+    }
 
-        if (!bglist.isEmpty()) {
-            wallpaper = bglist.at(QRandomGenerator::global()->generate() % bglist.size());
-        } else if (!backgroudlist.isEmpty()) {
-            const Background &bg = backgroudlist.at(QRandomGenerator::global()->generate() % backgroudlist.size());
-            wallpaper = bg.getId();
-        } else {
-            wallpaper = "file:///usr/share/wallpapers/deepin/desktop.jpg";
+    // Fallback: if still empty, randomly assign one.
+    QVector<Background> backgroudlist = m_backgrounds->listBackground();
+    QVariant wallpaperVar = m_settingDconfig.value(DCKEYALLWALLPAPER);
+    QString value = QJsonDocument::fromVariant(wallpaperVar).toJson();
+    QStringList bglist;
+    for (auto &&bg : backgroudlist) {
+        const QString &id = bg.getId();
+        if (!value.contains(id)) {
+            bglist.append(id);
         }
+    }
 
-        if (auto value = PhaseWallPaper::setWallpaperUri(index, monitorName, wallpaper); value.has_value()) {
-            m_wallpaperConfig = value.value();
-        }
+    if (!bglist.isEmpty()) {
+        wallpaper = bglist.at(QRandomGenerator::global()->generate() % bglist.size());
+    } else if (!backgroudlist.isEmpty()) {
+        const Background &bg = backgroudlist.at(QRandomGenerator::global()->generate() % backgroudlist.size());
+        wallpaper = bg.getId();
+    } else {
+        wallpaper = "file:///usr/share/wallpapers/deepin/desktop.jpg";
+    }
+
+    if (auto value = PhaseWallPaper::setWallpaperUri(index, monitorName, wallpaper); value.has_value()) {
+        m_wallpaperConfig = value.value();
     }
     return wallpaper;
 }
