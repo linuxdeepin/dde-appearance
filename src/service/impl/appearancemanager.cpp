@@ -20,15 +20,21 @@
 #include <KX11Extras>
 
 #include <QColor>
+#include <QDir>
+#include <QFontInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTimer>
+#include <QThread>
 #include <QMetaObject>
 #include <QCoreApplication>
 #include <DDBusSender>
 #include <QRandomGenerator>
+#include <QGSettings/QGSettings>
 
 #include <pwd.h>
 
@@ -136,6 +142,7 @@ bool AppearanceManager::init()
 
     initDtkSizeMode();
     initGlobalTheme();
+    syncGtkSettingsToStandardTargets();
 
     connect(m_fsnotify.data(), SIGNAL(themeFileChange(QString)), this, SLOT(handlethemeFileChange(QString)), Qt::QueuedConnection);
 
@@ -283,6 +290,7 @@ void AppearanceManager::handleXsettingDConfigChange(QString key)
     } else if (key == DCKEYCURSORSIZEBASE) {
         m_property->cursorSize = m_XSettingsDconfig->value(DCKEYCURSORSIZEBASE).toInt();
         Q_EMIT Changed("CursorSize", QString::number(m_property->cursorSize));
+        syncGtkSettingsToStandardTargets();
     }
 }
 
@@ -313,6 +321,8 @@ void AppearanceManager::handleSettingDConfigChange(QString key)
                 break;
             }
             bSuccess = doSetGtkTheme(value);
+            if (bSuccess)
+                setGtkTheme(value);
         } else if (key == GSKEYICONTHEM) {
             type = TYPEICON;
             value = m_settingDconfig.value(key).toString();
@@ -425,6 +435,19 @@ void AppearanceManager::handleSettingDConfigChange(QString key)
     if (!type.isEmpty()) {
         Q_EMIT Changed(type, value);
     }
+
+    static const QSet<QString> gtkKeys = {
+        QStringLiteral(GSKEYGLOBALTHEME),
+        QStringLiteral(GSKEYGTKTHEME),
+        QStringLiteral(GSKEYICONTHEM),
+        QStringLiteral(GSKEYCURSORTHEME),
+        QStringLiteral(GSKEYFONTSTANDARD),
+        QStringLiteral(GSKEYFONTMONOSPACE),
+        QStringLiteral(GSKEYFONTSIZE),
+        QStringLiteral(DCKEYCURSORSIZE),
+    };
+    if (gtkKeys.contains(key))
+        syncGtkSettingsToStandardTargets();
 }
 
 void AppearanceManager::handleDetectSysClockTimeOut()
@@ -892,7 +915,8 @@ void AppearanceManager::autoSetTheme(double latitude, double longitude, const QS
     }
 
     if (m_currentGlobalTheme != themeNameWithThemeType) {
-        doSetGlobalTheme(themeNameWithThemeType);
+        if (doSetGlobalTheme(themeNameWithThemeType))
+            syncGtkSettingsToStandardTargets();
     }
 }
 
@@ -1503,6 +1527,19 @@ void AppearanceManager::doSetByType(const QString &type, const QString &value)
     if (updateValut) {
         updateCustomTheme(type, value);
     }
+
+    static const QSet<QString> gtkTypes = {
+        QStringLiteral(TYPEGTK),
+        QStringLiteral(TYPEICON),
+        QStringLiteral(TYPECURSOR),
+        QStringLiteral(TYPEGLOBALTHEME),
+        QStringLiteral(TYPESTANDARDFONT),
+        QStringLiteral(TYPEMONOSPACEFONT),
+        QStringLiteral(TYPEFONTSIZE),
+        QStringLiteral(TYPECURSORSIZE),
+    };
+    if (gtkTypes.contains(type))
+        syncGtkSettingsToStandardTargets();
 }
 
 QString AppearanceManager::doSetMonitorBackground(const QString &monitorName, const QString &imageGile)
@@ -1760,6 +1797,138 @@ QString AppearanceManager::getWallpaperUri(const QString &index, const QString &
 
 void AppearanceManager::initDtkSizeMode(){
     m_XSettingsDconfig->setValue("dtk-size-mode", static_cast<int>(m_property->dtkSizeMode));
+}
+
+void AppearanceManager::syncGtkSettingsToStandardTargets()
+{
+    // Native GTK3/GTK4 clients read appearance settings from GSettings, and
+    // sandboxed/GTK_USE_PORTAL applications get them through the
+    // xdg-desktop-portal Settings interface. On X11 GTK3 still prefers
+    // XSETTINGS, but GTK4 and portal clients do not, so publish to GSettings
+    // and settings.ini on both X11 and Wayland.
+    QMutexLocker gtkSyncLocker(&m_gtkSyncMutex);
+    const QString globalTheme = m_property->globalTheme.data();
+    const QString gtkTheme = m_property->gtkTheme.data();
+    const QString iconTheme = m_property->iconTheme.data();
+    const QString cursorTheme = m_property->cursorTheme.data();
+    const double fontSize = m_property->fontSize.data();
+    const int cursorSize = m_property->cursorSize.data();
+
+    QString theme = gtkTheme;
+    if (theme.isEmpty() || theme == QLatin1String(AUTOGTKTHEME)) {
+        const QString resolvedTheme = m_currentGlobalTheme.isEmpty() ? globalTheme : m_currentGlobalTheme;
+        theme = resolvedTheme.endsWith(QLatin1String("dark"), Qt::CaseInsensitive)
+            ? QStringLiteral(DEEPINDARK) : QStringLiteral(DEEPIN);
+    }
+
+    auto fontFamily = [](const QString &family) {
+        if (family.isEmpty())
+            return family;
+        auto resolve = [&family]() {
+            QString resolved = QFontInfo(QFont(family)).family();
+            // QFontInfo::family() may append the foundry, e.g.
+            // "Noto Sans CJK SC [ADBO]"; GTK font descriptions do not accept it.
+            const int foundryStart = resolved.indexOf(QLatin1String(" ["));
+            if (foundryStart > 0)
+                resolved.truncate(foundryStart);
+            return resolved.isEmpty() ? family : resolved;
+        };
+        // QFontInfo accesses the GUI font database, so resolve it on the
+        // application thread instead of the appearance worker thread.
+        QCoreApplication *app = QCoreApplication::instance();
+        if (!app || QThread::currentThread() == app->thread())
+            return resolve();
+        QString resolved;
+        QMetaObject::invokeMethod(app, [&resolved, &resolve]() {
+            resolved = resolve();
+        }, Qt::BlockingQueuedConnection);
+        return resolved.isEmpty() ? family : resolved;
+    };
+    auto fontString = [&fontSize](const QString &family) {
+        return family.isEmpty() || fontSize <= 0
+            ? QString()
+            : QStringLiteral("%1 %2").arg(family).arg(QString::number(fontSize, 'f', 1));
+    };
+    const QString font = fontString(fontFamily(m_property->standardFont.data()));
+    const QString monospaceFont = fontString(fontFamily(m_property->monospaceFont.data()));
+
+    // QGSettings presents GSettings keys in camelCase (gtkTheme, buttonLayout,
+    // ...).  It accepts the raw dash-separated spelling in get(), but set()
+    // silently does nothing for it, and keys() only lists the camelCase form.
+    // Using the raw names here therefore left ~/.config/dconf/user untouched.
+    QString buttonLayout;
+    if (QGSettings::isSchemaInstalled("org.gnome.desktop.wm.preferences")) {
+        QGSettings wm(QByteArrayLiteral("org.gnome.desktop.wm.preferences"));
+        if (wm.keys().contains(QStringLiteral("buttonLayout")))
+            buttonLayout = wm.get(QStringLiteral("buttonLayout")).toString();
+    }
+    // Prefer the layout already configured by the system.  Only replace the
+    // GNOME default, which has no minimize/maximize buttons.
+    if (buttonLayout.isEmpty() || buttonLayout == QLatin1String("appmenu:close")
+        || buttonLayout == QLatin1String(":close") || buttonLayout == QLatin1String("close")) {
+        buttonLayout = QStringLiteral("icon:minimize,maximize,close");
+    }
+
+    if (QGSettings::isSchemaInstalled("org.gnome.desktop.interface")) {
+        QGSettings iface(QByteArrayLiteral("org.gnome.desktop.interface"));
+        const QStringList keys = iface.keys();
+        if (!theme.isEmpty() && keys.contains(QStringLiteral("gtkTheme")))
+            iface.set(QStringLiteral("gtkTheme"), theme);
+        if (!iconTheme.isEmpty() && keys.contains(QStringLiteral("iconTheme")))
+            iface.set(QStringLiteral("iconTheme"), iconTheme);
+        if (!font.isEmpty() && keys.contains(QStringLiteral("fontName")))
+            iface.set(QStringLiteral("fontName"), font);
+        if (!monospaceFont.isEmpty() && keys.contains(QStringLiteral("monospaceFontName")))
+            iface.set(QStringLiteral("monospaceFontName"), monospaceFont);
+        if (!cursorTheme.isEmpty() && keys.contains(QStringLiteral("cursorTheme")))
+            iface.set(QStringLiteral("cursorTheme"), cursorTheme);
+        if (cursorSize > 0 && keys.contains(QStringLiteral("cursorSize")))
+            iface.set(QStringLiteral("cursorSize"), cursorSize);
+        if (keys.contains(QStringLiteral("colorScheme"))) {
+            iface.set(QStringLiteral("colorScheme"),
+                      theme.endsWith("dark", Qt::CaseInsensitive)
+                          ? QStringLiteral("prefer-dark")
+                          : QStringLiteral("default"));
+        }
+    }
+
+    if (QGSettings::isSchemaInstalled("org.gnome.desktop.wm.preferences")) {
+        QGSettings wm(QByteArrayLiteral("org.gnome.desktop.wm.preferences"));
+        if (wm.keys().contains(QStringLiteral("buttonLayout")))
+            wm.set(QStringLiteral("buttonLayout"), buttonLayout);
+    }
+
+    const QString configDir = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    if (configDir.isEmpty())
+        return;
+
+    for (int version : {3, 4}) {
+        const QString dir = configDir + QStringLiteral("/gtk-%1.0").arg(version);
+        if (!QDir().mkpath(dir)) {
+            qWarning() << "Failed to create GTK settings directory" << dir;
+            continue;
+        }
+
+        const QString path = dir + QStringLiteral("/settings.ini");
+        KeyFile ini;
+        if (QFile::exists(path) && !ini.loadFile(path)) {
+            qWarning() << "Failed to read GTK settings" << path;
+            continue;
+        }
+        if (!theme.isEmpty())
+            ini.setKey(QStringLiteral("Settings"), QStringLiteral("gtk-theme-name"), theme);
+        if (!iconTheme.isEmpty())
+            ini.setKey(QStringLiteral("Settings"), QStringLiteral("gtk-icon-theme-name"), iconTheme);
+        if (!font.isEmpty())
+            ini.setKey(QStringLiteral("Settings"), QStringLiteral("gtk-font-name"), font);
+        if (!cursorTheme.isEmpty())
+            ini.setKey(QStringLiteral("Settings"), QStringLiteral("gtk-cursor-theme-name"), cursorTheme);
+        if (cursorSize > 0)
+            ini.setKey(QStringLiteral("Settings"), QStringLiteral("gtk-cursor-theme-size"), QString::number(cursorSize));
+        ini.setKey(QStringLiteral("Settings"), QStringLiteral("gtk-decoration-layout"), buttonLayout);
+        if (!ini.saveToFile(path))
+            qWarning() << "Failed to write GTK settings" << path;
+    }
 }
 
 void AppearanceManager::initGlobalTheme()

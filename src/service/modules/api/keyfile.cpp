@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2021 - 2023 UnionTech Software Technology Co., Ltd.
+// SPDX-FileCopyrightText: 2021 - 2026 UnionTech Software Technology Co., Ltd.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,6 +6,7 @@
 #include "locale.h"
 
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <iostream>
 
 KeyFile::KeyFile(char separtor)
@@ -112,25 +113,35 @@ void KeyFile::setKey(const QString &section, const QString &key, const QString &
 // 写入文件
 bool KeyFile::saveToFile(const QString &filePath)
 {
-    QFile file(filePath);
+    QSaveFile file(filePath);
     if(!file.open(QIODevice::WriteOnly | QIODevice::Text))
     {
         return false;
     }
 
+    bool ok = true;
     for (const auto &im : mainKeyMap.toStdMap()) {
         const auto &keyMap = im.second;
-        QString section = "[" + im.first + "]\n";
-        file.write(section.toLatin1());
+        const QByteArray section = (QStringLiteral("[") + im.first + QStringLiteral("]\n")).toUtf8();
+        ok = file.write(section) == section.size() && ok;
         for (const auto &ik : keyMap.toStdMap()) {
-            QString kv = ik.first + "=" + ik.second + "\n";
-            file.write(kv.toLatin1());
+            const QByteArray kv = (ik.first + "=" + ik.second + "\n").toUtf8();
+            ok = file.write(kv) == kv.size() && ok;
         }
     }
 
-    file.close();
+    if (!ok) {
+        file.cancelWriting();
+        return false;
+    }
+
+    if (!file.commit()) {
+        file.cancelWriting();
+        return false;
+    }
     return true;
 }
+
 
 bool KeyFile::loadFile(const QString &filePath)
 {

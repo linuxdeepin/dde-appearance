@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2021 - 2023 UnionTech Software Technology Co., Ltd.
+// SPDX-FileCopyrightText: 2021 - 2026 UnionTech Software Technology Co., Ltd.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -18,6 +18,7 @@
 #include <QTimerEvent>
 #include <QTimer>
 #include <QJsonArray>
+#include <QMutex>
 
 #include <dbus/appearanceproperty.h>
 
@@ -180,6 +181,7 @@ private:
     QVector<Background> backgroundListVerify(const QVector<Background>& backgrounds);
     QString getWallpaperUri(const QString &index, const QString &monitorName);
     void initGlobalTheme();
+    void syncGtkSettingsToStandardTargets();
     bool checkWallpaperLockedStatus();
     void initGlobalOverrideConfig();
     ThemeType parseThemeType(const QString &themeName);
@@ -220,6 +222,7 @@ private:
     QString                                          m_currentGlobalTheme; // 当前主题，globalTheme+.light/.dark
     QJsonArray                                       m_wallpaperConfig; // store the config
     bool                                             m_setDefaulting;
+    QMutex                                           m_gtkSyncMutex;
     static QHash<QString, QVector<GlobalThemeOverride>> m_globalThemeOverrideMap;
 };
 
