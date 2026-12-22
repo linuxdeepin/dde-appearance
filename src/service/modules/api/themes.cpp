@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2021 - 2023 UnionTech Software Technology Co., Ltd.
+// SPDX-FileCopyrightText: 2021 - 2026 UnionTech Software Technology Co., Ltd.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -406,8 +406,19 @@ void ThemesApi::setGtk3Prop(QString key, QString value, QString file)
         QDir dir(file.left(file.lastIndexOf("/")));
         dir.mkpath(file.left(file.lastIndexOf("/")));
     }
+    if (!QFile::exists(file)) {
+        // KeyFile::loadFile() fails for a missing file, which used to leave a
+        // fresh account without a GTK settings.ini at all.
+        QFile emptyFile(file);
+        if (!emptyFile.open(QIODevice::WriteOnly)) {
+            qWarning() << "Failed to create GTK settings file" << file;
+            return;
+        }
+        emptyFile.close();
+    }
     KeyFile keyfile;
     if (!keyfile.loadFile(file)) {
+        qWarning() << "Failed to read GTK settings" << file;
         return;
     }
 
@@ -427,8 +438,10 @@ bool ThemesApi::isGtk3PropEqual(QString key, QString value, KeyFile &keyfile)
 void ThemesApi::doSetGtk3Prop(QString key, QString value, QString file, KeyFile &keyfile)
 {
     keyfile.setKey(GTK3GROUPSETTINGS, key, value);
-    keyfile.saveToFile(file);
+    if (!keyfile.saveToFile(file))
+        qWarning() << "Failed to write GTK settings" << file;
 }
+
 
 bool ThemesApi::setDefaultCursor(QString name)
 {
