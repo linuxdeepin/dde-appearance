@@ -185,6 +185,7 @@ private:
     bool checkWallpaperLockedStatus();
     void initGlobalOverrideConfig();
     ThemeType parseThemeType(const QString &themeName);
+    void detectVMEnvironment();
 
 Q_SIGNALS:
     void Changed(const QString &ty, const QString &value);
@@ -224,6 +225,8 @@ private:
     bool                                             m_setDefaulting;
     QMutex                                           m_gtkSyncMutex;
     static QHash<QString, QVector<GlobalThemeOverride>> m_globalThemeOverrideMap;
+    bool m_isVM;
+    bool m_isManualScaleFactorChange;
 };
 
 #endif // APPEARANCEMANAGER_H
