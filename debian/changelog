@@ -1,3 +1,9 @@
+dde-appearance (6.3.3) unstable; urgency=medium
+
+  * Release 6.3.3
+
+ -- Fangxun Zhao <zhaofangxun@uniontech.com>  Wed, 30 Dec 2026 15:34:48 +0800
+
 dde-appearance (6.3.2) unstable; urgency=medium
 
   * feat: prefer per-monitor wallpaper with onlyMonitor
